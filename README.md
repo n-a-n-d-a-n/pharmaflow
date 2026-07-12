@@ -20,13 +20,13 @@ A full-stack web application for managing pharmacy operations including medicine
 
 ## ✨ Features
 
-- 🔐 **Role-Based Authentication** — 7 roles: Admin, Pharmacist, Doctor, Inventory Manager, Supplier, Receptionist, Auditor
-- 💊 **Medicine Management** — Add, edit, delete medicines with expiry tracking and low-stock alerts
-- 🧾 **Sales Orders** — Create orders linked to customers and doctors, with PDF invoice export
-- 🚚 **Purchase Orders** — Raise and track supplier purchase orders (Pending / Received / Cancelled)
-- 👥 **Customer & Supplier Management** — Full CRUD with search
-- 📊 **Dashboard** — Real-time stats: revenue, total orders, near-expiry medicines, low stock count
-- 📬 **Contact Form** — Message logging to database
+- 🔐 **Role-Based Authentication** - 7 roles: Admin, Pharmacist, Doctor, Inventory Manager, Supplier, Receptionist, Auditor
+- 💊 **Medicine Management** - Add, edit, delete medicines with expiry tracking and low-stock alerts
+- 🧾 **Sales Orders** - Create orders linked to customers and doctors, with PDF invoice export
+- 🚚 **Purchase Orders** - Raise and track supplier purchase orders (Pending / Received / Cancelled)
+- 👥 **Customer & Supplier Management** - Full CRUD with search
+- 📊 **Dashboard** - Real-time stats: revenue, total orders, near-expiry medicines, low stock count
+- 📬 **Contact Form** - Message logging to database
 
 ---
 
