@@ -27,26 +27,18 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 });
 
-// Dynamic order item rows
-function addItemRow() {
-  const container = document.getElementById('itemsContainer');
-  if (!container) return;
-
-  const template = container.querySelector('.item-row');
-  const clone = template.cloneNode(true);
-
-  // Reset values
-  clone.querySelectorAll('input').forEach(i => i.value = '1');
-  clone.querySelectorAll('select').forEach(s => s.selectedIndex = 0);
-
-  container.appendChild(clone);
-  lucide.createIcons(); // refresh icons in new row
+// Clone a rendered row so both forms keep their original stock and quantity rules.
+function addItemRow(containerId) {
+  const container = document.getElementById(containerId);
+  const row = container.firstElementChild.cloneNode(true);
+  row.querySelector('input').value = row.querySelector('input').defaultValue;
+  const select = row.querySelector('select');
+  select.selectedIndex = Array.from(select.options).findIndex(option => !option.disabled);
+  container.appendChild(row);
+  select.focus();
 }
 
 function removeItemRow(btn) {
-  const row = btn.closest('.item-row');
-  const container = document.getElementById('itemsContainer');
-  if (container && row && container.querySelectorAll('.item-row').length > 1) {
-    row.remove();
-  }
+  const row = btn.closest('.item-row, .po-item-row');
+  if (row.parentElement.childElementCount > 1) row.remove();
 }

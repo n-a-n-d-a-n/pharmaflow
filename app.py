@@ -3,8 +3,9 @@
 
 import os
 import random
+import secrets
 import io
-from datetime import datetime, timedelta, date
+from datetime import date, timedelta
 from flask import (
     Flask, render_template, request, redirect, url_for,
     flash, session, make_response
@@ -13,17 +14,28 @@ from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash, check_password_hash
 from faker import Faker
 from xhtml2pdf import pisa
-from sqlalchemy import func
+from sqlalchemy import event, func, update
+from sqlalchemy.exc import SQLAlchemyError
 
 # -----------------------------------
 # App config
 # -----------------------------------
 app = Flask(__name__)
-app.secret_key = os.getenv("SECRET_KEY", "dev-secret-key")
+app.secret_key = os.getenv("SECRET_KEY") or secrets.token_hex(32)
 app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL", "sqlite:///pharma.db")
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 db = SQLAlchemy(app)
 fake = Faker("en_IN")
+
+
+def enable_sqlite_foreign_keys(connection, _):
+    connection.execute("PRAGMA foreign_keys = ON")
+
+
+with app.app_context():
+    if db.engine.dialect.name == "sqlite":
+        event.listen(db.engine, "connect", enable_sqlite_foreign_keys)
+
 
 # -----------------------------------
 # Models
@@ -64,7 +76,7 @@ class Order(db.Model):
     order_id = db.Column(db.Integer, primary_key=True)
     customer_id = db.Column(db.Integer, db.ForeignKey("customers.customer_id"), nullable=False)
     doctor_name = db.Column(db.String(120))
-    date = db.Column(db.Date, default=datetime.utcnow, index=True)
+    date = db.Column(db.Date, default=date.today, index=True)
     customer = db.relationship("Customer", backref="orders")
 
 class OrderItem(db.Model):
@@ -80,7 +92,7 @@ class PurchaseOrder(db.Model):
     __tablename__ = "purchase_orders"
     po_id = db.Column(db.Integer, primary_key=True)
     supplier_id = db.Column(db.Integer, db.ForeignKey("suppliers.supplier_id"), nullable=False)
-    date = db.Column(db.Date, default=datetime.utcnow, index=True)
+    date = db.Column(db.Date, default=date.today, index=True)
     status = db.Column(db.String(32), default="Pending")  # Pending, Received, Cancelled
     supplier = db.relationship("Supplier", backref="purchase_orders")
 
@@ -127,8 +139,19 @@ def role_required(*roles):
         return wrapper
     return decorator
 
+NAV_ROLES = {
+    "dashboard": ("admin", "pharmacist", "doctor", "inventory_manager", "auditor"),
+    "medicines": ("admin", "pharmacist", "doctor", "inventory_manager", "auditor"),
+    "orders": ("admin", "pharmacist", "doctor", "receptionist", "auditor"),
+    "purchase_orders": ("admin", "pharmacist", "inventory_manager", "supplier", "auditor"),
+    "suppliers": ("admin", "pharmacist", "inventory_manager", "auditor"),
+    "customers": ("admin", "pharmacist", "doctor", "receptionist", "auditor"),
+}
+app.jinja_env.globals["nav_roles"] = NAV_ROLES
+
+
 def is_near_expiry(expiry_date: date, days=30):
-    return expiry_date <= (datetime.utcnow().date() + timedelta(days=days))
+    return expiry_date <= (date.today() + timedelta(days=days))
 
 # -----------------------------------
 # Seeding with optimized counts
@@ -152,7 +175,7 @@ def seed_data():
             db.session.add(User(
                 name=fake.name(),
                 email=fake.unique.email(),
-                password=generate_password_hash("password123"),
+                password=generate_password_hash(secrets.token_urlsafe(24)),
                 role=role
             ))
 
@@ -187,10 +210,10 @@ def seed_data():
                 name=name,
                 category=random.choice(categories),
                 price=round(random.uniform(10.0, 500.0), 2),
-                expiry_date=datetime.utcnow().date() + timedelta(days=random.randint(15, 720)),
-                stock=random.randint(0, 200)
+                expiry_date=date.today() + timedelta(days=random.randint(15, 720)),
+                stock=random.randint(1, 200)
             ))
-    db.session.commit()
+    db.session.flush()
 
     # Orders with items (100)
     if Order.query.count() < 100:
@@ -206,9 +229,11 @@ def seed_data():
             used_meds = random.sample(medicines, k=min(items_count, len(medicines)))
             for med in used_meds:
                 qty = random.randint(1, 5)
+                if med.stock < qty:
+                    med.stock = qty  # synthetic opening balance
                 db.session.add(OrderItem(order_id=order.order_id, medicine_id=med.medicine_id, quantity=qty))
-                med.stock = max(0, med.stock - qty)
-    db.session.commit()
+                med.stock -= qty
+    db.session.flush()
 
     # Purchase orders with items (50)
     if PurchaseOrder.query.count() < 50:
@@ -235,8 +260,9 @@ def seed_data():
 # -----------------------------------
 @app.route("/invoice/<int:order_id>")
 @login_required
+@role_required(*NAV_ROLES["orders"])
 def invoice(order_id):
-    order = Order.query.get_or_404(order_id)
+    order = db.get_or_404(Order, order_id)
 
     # Compute items and totals server-side
     items = []
@@ -255,7 +281,8 @@ def invoice(order_id):
 
     html = render_template("invoice.html", order=order, items=items, grand_total=grand_total)
     pdf = io.BytesIO()
-    pisa.CreatePDF(html, dest=pdf)
+    if pisa.CreatePDF(html, dest=pdf).err:
+        return "Invoice rendering failed.", 500
 
     response = make_response(pdf.getvalue())
     response.headers["Content-Type"] = "application/pdf"
@@ -268,7 +295,7 @@ def invoice(order_id):
 @app.route("/")
 def index():
     low_stock = Medicine.query.filter(Medicine.stock < 10).count()
-    near_expiry = Medicine.query.filter(Medicine.expiry_date <= (datetime.utcnow().date() + timedelta(days=30))).count()
+    near_expiry = Medicine.query.filter(Medicine.expiry_date <= (date.today() + timedelta(days=30))).count()
     return render_template("index.html", low_stock=low_stock, near_expiry=near_expiry)
 
 @app.route("/about")
@@ -293,7 +320,9 @@ def login():
             session["user_name"] = user.name
             session["user_role"] = user.role
             flash(f"Welcome, {user.name}.", "success")
-            next_url = request.args.get("next") or url_for("index")
+            next_url = request.args.get("next")
+            if next_url not in {url_for(page) for page, roles in NAV_ROLES.items() if user.role in roles}:
+                next_url = url_for("index")
             return redirect(next_url)
         flash("Invalid credentials.", "error")
         return redirect(url_for("login"))
@@ -310,9 +339,9 @@ def logout():
 # -----------------------------------
 @app.route("/dashboard")
 @login_required
-@role_required("admin", "pharmacist", "doctor", "inventory_manager", "auditor")
+@role_required(*NAV_ROLES["dashboard"])
 def dashboard():
-    # Monthly sales grouped by YYYY-MM (SQLite-friendly)
+    # Monthly order counts grouped by YYYY-MM (SQLite-friendly)
     monthly_rows = (
         db.session.query(
             func.strftime('%Y-%m', Order.date).label('ym'),
@@ -380,13 +409,13 @@ def dashboard():
 # -----------------------------------
 @app.route("/medicines")
 @login_required
-@role_required("admin", "pharmacist", "doctor", "inventory_manager", "auditor")
+@role_required(*NAV_ROLES["medicines"])
 def medicines():
     category = request.args.get("category", "").strip()
     search = request.args.get("search", "").strip()
     sort = request.args.get("sort", "name_asc").strip()
 
-    current_date=datetime.utcnow().date()
+    current_date = date.today()
     near_expiry_date = current_date + timedelta(days=30)
 
     query = Medicine.query
@@ -444,7 +473,7 @@ def medicines():
 # -----------------------------------
 @app.route("/suppliers")
 @login_required
-@role_required("admin", "pharmacist", "inventory_manager", "auditor")
+@role_required(*NAV_ROLES["suppliers"])
 def suppliers():
     search = (request.args.get("search") or "").strip()
     query = Supplier.query
@@ -463,7 +492,7 @@ def suppliers():
 # -----------------------------------
 @app.route("/customers")
 @login_required
-@role_required("admin", "pharmacist", "doctor", "receptionist", "auditor")
+@role_required(*NAV_ROLES["customers"])
 def customers():
     search = (request.args.get("search") or "").strip()
     query = Customer.query
@@ -478,60 +507,65 @@ def customers():
     return render_template("customers.html", customers=custs, search_term=search)
 
 # -----------------------------------
+# An order and all its inventory changes share one database transaction.
+# -----------------------------------
+def read_items():
+    ids = request.form.getlist("item_medicine_id[]")
+    quantities = request.form.getlist("item_quantity[]")
+    if not ids or len(ids) != len(quantities):
+        raise ValueError("Incomplete order")
+    items = {}
+    for raw_id, raw_qty in zip(ids, quantities):
+        medicine_id, qty = int(raw_id), int(raw_qty)
+        if qty <= 0 or db.session.get(Medicine, medicine_id) is None:
+            raise ValueError("Invalid item")
+        items[medicine_id] = items.get(medicine_id, 0) + qty
+    return items
+
+
+def change_stock(medicine_id, delta):
+    # Check availability inside the write so two sales cannot spend the same stock.
+    result = db.session.execute(
+        update(Medicine)
+        .where(Medicine.medicine_id == medicine_id, Medicine.stock >= max(0, -delta),
+               Medicine.stock <= 2**63 - 1 - max(0, delta))
+        .values(stock=Medicine.stock + delta)
+    )
+    if result.rowcount != 1:
+        raise ValueError("Stock unavailable")
+
+
 # Orders (create -> redirect to invoice)
 # -----------------------------------
 @app.route("/orders", methods=["GET", "POST"])
 @login_required
-@role_required("admin", "pharmacist", "doctor", "receptionist", "auditor")
+@role_required(*NAV_ROLES["orders"])
 def orders():
     if request.method == "POST":
+        if session["user_role"] == "auditor":
+            return "Read-only access", 403
         try:
-            customer_id = int(request.form.get("customer_id"))
-            doctor_name = request.form.get("doctor_name", "").strip()
-            date_str = request.form.get("date")
-            order_date = datetime.strptime(date_str, "%Y-%m-%d").date() if date_str else datetime.utcnow().date()
-
-            new_order = Order(customer_id=customer_id, doctor_name=doctor_name, date=order_date)
-            db.session.add(new_order)
+            customer_id = int(request.form.get("customer_id", ""))
+            if db.session.get(Customer, customer_id) is None:
+                raise ValueError("Unknown customer")
+            items = read_items()
+            order = Order(
+                customer_id=customer_id,
+                doctor_name=request.form.get("doctor_name", "").strip(),
+                date=date.fromisoformat(request.form.get("date") or date.today().isoformat()),
+            )
+            db.session.add(order)
             db.session.flush()
-
-            med_ids = request.form.getlist("item_medicine_id[]")
-            qtys = request.form.getlist("item_quantity[]")
-
-            valid_items = 0
-            for m_id, q in zip(med_ids, qtys):
-                if not m_id or not q:
-                    continue
-                m_id_int = int(m_id)
-                q_int = int(q)
-                if q_int <= 0:
-                    continue
-
-                med = Medicine.query.get(m_id_int)
-                if not med:
-                    continue
-
-                if med.stock >= q_int:
-                    db.session.add(OrderItem(order_id=new_order.order_id, medicine_id=m_id_int, quantity=q_int))
-                    med.stock -= q_int
-                    valid_items += 1
-                else:
-                    flash(f"Cannot add {med.name} — only {med.stock} in stock.", "warning")
-
-            if valid_items == 0:
-                db.session.rollback()
-                flash("No valid items in order. Order was not placed.", "error")
-                return redirect(url_for("orders"))
-
+            for medicine_id, qty in items.items():
+                change_stock(medicine_id, -qty)
+                db.session.add(OrderItem(order_id=order.order_id, medicine_id=medicine_id, quantity=qty))
+            order_id = order.order_id
             db.session.commit()
-            flash("Order created successfully.", "success")
-            return redirect(url_for("invoice", order_id=new_order.order_id))
-
-        except Exception as e:
+        except (ValueError, OverflowError, SQLAlchemyError):
             db.session.rollback()
-            print("Error creating order:", e)
-            flash("An error occurred while creating the order. Please try again.", "error")
+            flash("Sale cancelled. Check customer, date, quantities and available stock.", "error")
             return redirect(url_for("orders"))
+        return redirect(url_for("invoice", order_id=order_id))
 
     orders_list = Order.query.order_by(Order.date.desc()).all()
     customers_list = Customer.query.order_by(Customer.name.asc()).all()
@@ -549,8 +583,10 @@ def orders():
 # -----------------------------------
 @app.route("/purchase_orders", methods=["GET", "POST"])
 @login_required
-@role_required("admin", "pharmacist", "inventory_manager", "supplier", "auditor")
+@role_required(*NAV_ROLES["purchase_orders"])
 def purchase_orders():
+    if request.method == "POST" and session["user_role"] in ("supplier", "auditor"):
+        return "Read-only access", 403
     # Supplier role: show only their POs (simple placeholder without user->supplier mapping)
     if session.get("user_role") == "supplier":
         supplier_user = Supplier.query.first()
@@ -570,33 +606,24 @@ def purchase_orders():
 
     if request.method == "POST":
         try:
-            supplier_id = int(request.form.get("supplier_id"))
-            date_str = request.form.get("date")
-            po_date = datetime.strptime(date_str, "%Y-%m-%d").date() if date_str else datetime.utcnow().date()
-
-            new_po = PurchaseOrder(supplier_id=supplier_id, date=po_date, status="Pending")
-            db.session.add(new_po)
+            supplier_id = int(request.form.get("supplier_id", ""))
+            if db.session.get(Supplier, supplier_id) is None:
+                raise ValueError("Unknown supplier")
+            items = read_items()
+            po = PurchaseOrder(
+                supplier_id=supplier_id, status="Pending",
+                date=date.fromisoformat(request.form.get("date") or date.today().isoformat()),
+            )
+            db.session.add(po)
             db.session.flush()
-
-            med_ids = request.form.getlist("item_medicine_id[]")
-            qtys = request.form.getlist("item_quantity[]")
-            for m_id, q in zip(med_ids, qtys):
-                if not m_id or not q:
-                    continue
-                m_id_int, q_int = int(m_id), int(q)
-                if q_int <= 0:
-                    continue
-                db.session.add(PurchaseOrderItem(po_id=new_po.po_id, medicine_id=m_id_int, quantity=q_int))
-
+            for medicine_id, qty in items.items():
+                db.session.add(PurchaseOrderItem(po_id=po.po_id, medicine_id=medicine_id, quantity=qty))
             db.session.commit()
             flash("Purchase order created successfully.", "success")
-            return redirect(url_for("purchase_orders"))
-        except Exception as e:
+        except (ValueError, OverflowError, SQLAlchemyError):
             db.session.rollback()
-            print("Error creating purchase order:", e)
-            import traceback; traceback.print_exc()
-            flash("An error occurred while creating the purchase order. Please try again.", "error")
-            return redirect(url_for("purchase_orders"))
+            flash("Purchase cancelled. Check supplier, date and all line items.", "error")
+        return redirect(url_for("purchase_orders"))
 
     purchase_orders_list = PurchaseOrder.query.order_by(PurchaseOrder.date.desc()).all()
     suppliers_list = Supplier.query.order_by(Supplier.name.asc()).all()
@@ -614,29 +641,35 @@ def purchase_orders():
 @login_required
 @role_required("admin", "pharmacist", "inventory_manager")
 def update_po_status(po_id):
-    new_status = request.form.get("status", "Pending")
-    po = PurchaseOrder.query.get_or_404(po_id)
+    new_status = request.form.get("status")
+    if new_status not in {"Pending", "Received", "Cancelled"}:
+        return "Invalid purchase status", 400
+    po = db.get_or_404(PurchaseOrder, po_id)
+    previous = po.status
+    if previous == new_status:
+        return redirect(url_for("purchase_orders"))
     try:
-        if new_status == "Received" and po.status != "Received":
+        # Claim this transition only if the status has not changed since we read it.
+        result = db.session.execute(
+            update(PurchaseOrder)
+            .where(PurchaseOrder.po_id == po_id, PurchaseOrder.status == previous)
+            .values(status=new_status)
+        )
+        if result.rowcount != 1 or not po.items:
+            raise ValueError("Stale or empty purchase order")
+        direction = int(new_status == "Received") - int(previous == "Received")
+        if direction:
             for item in po.items:
-                med = Medicine.query.get(item.medicine_id)
-                if med:
-                    med.stock += item.quantity
-        elif po.status == "Received" and new_status != "Received":
-            for item in po.items:
-                med = Medicine.query.get(item.medicine_id)
-                if med:
-                    med.stock = max(0, med.stock - item.quantity)
-
-        po.status = new_status
+                if item.quantity <= 0:
+                    raise ValueError("Invalid quantity")
+                change_stock(item.medicine_id, direction * item.quantity)
         db.session.commit()
         flash(f"Purchase order #{po_id} updated to {new_status}.", "success")
-    except Exception as e:
+    except (ValueError, OverflowError, SQLAlchemyError):
         db.session.rollback()
-        print("Error updating PO status:", e)
-        import traceback; traceback.print_exc()
-        flash("An error occurred while updating the status. Please try again.", "error")
+        flash("Status unchanged. Refresh the order and check available stock.", "error")
     return redirect(url_for("purchase_orders"))
+
 
 @app.route("/contact", methods=["GET", "POST"])
 def contact():
@@ -666,9 +699,21 @@ def contact():
 # -----------------------------------
 # App start
 # -----------------------------------
+def init_demo():
+    """Create tables and seed only an empty database."""
+    db.create_all()
+    for table in db.metadata.sorted_tables:
+        if db.session.execute(db.select(1).select_from(table).limit(1)).first() is not None:
+            print("Existing data found. Demo seed skipped.")
+            return
+    seed_data()
+    print("Demo database ready.")
+
+
+app.cli.command("init-demo")(init_demo)
+
+
 if __name__ == "__main__":
     with app.app_context():
-        db.create_all()
-        # If you want to reseed from scratch, delete pharma.db and rerun.
-        seed_data()
-    app.run(debug=True)
+        init_demo()
+    app.run(host="127.0.0.1", debug=False)

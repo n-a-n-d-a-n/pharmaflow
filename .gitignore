@@ -4,3 +4,10 @@ instance/
 *.db
 __pycache__/
 *.pyc
+.env
+.env.*
+!.env.example
+*.db-*
+*.sqlite*
+.pytest_cache/
+.coverage
