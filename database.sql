@@ -1,4 +1,6 @@
--- database.sql
+-- Standalone SQLite exercise. Run only in a disposable database.
+-- This script drops existing tables and uses placeholder password hashes.
+PRAGMA foreign_keys = ON;
 -- Schema + sample inserts (compatible with SQLite; adjust types for MySQL if needed)
 
 DROP TABLE IF EXISTS purchase_order_items;
@@ -63,6 +65,7 @@ CREATE TABLE messages (
   message_id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   email TEXT NOT NULL,
+  subject TEXT NOT NULL,
   message TEXT NOT NULL
 );
 
@@ -91,7 +94,7 @@ INSERT INTO users (name, email, password, role) VALUES
 ('Dr. Smith', 'doctor@pharma.com', '$pbkdf2:sha256$260000$sample$hasheddoctor', 'doctor');
 
 -- Note: Password hashes above are placeholders if using raw SQL.
--- The app seeds real hashed passwords automatically on first run.
+-- Use the Flask init-demo command on a separate empty database for login testing.
 
 INSERT INTO suppliers (name, contact_no, address) VALUES
 ('MediSupply Pvt Ltd', '+91-9876543210', 'Pune, MH'),

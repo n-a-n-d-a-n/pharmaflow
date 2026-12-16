@@ -7,10 +7,11 @@
   </h2>
 </div>
 
-<div class="grid lg:grid-cols-3 gap-8">
+{% set can_create = session.get('user_role') not in ['auditor', 'supplier'] %}
+<div class="grid {% if can_create %}lg:grid-cols-3{% endif %} gap-8">
 
   <!-- LEFT SIDE — Purchase Orders List -->
-  <div class="lg:col-span-2">
+  <div class="{% if can_create %}lg:col-span-2{% endif %}">
     <div class="card p-6 shadow-md rounded-xl border border-slate-200 bg-white">
 
       <h3 class="text-lg font-semibold mb-4 flex items-center gap-2 border-b pb-2">
@@ -95,6 +96,7 @@
     </div>
   </div>
 
+  {% if can_create %}
   <!-- RIGHT SIDE — NEW PURCHASE ORDER FORM -->
   <div>
     <div class="card p-6 shadow-md rounded-xl border border-slate-200 bg-white">
@@ -156,7 +158,7 @@
 
               <div class="flex justify-end">
                 <button type="button" class="btn-outline text-xs px-3 py-2 flex items-center gap-1"
-                        onclick="removePoItemRow(this)">
+                        onclick="removeItemRow(this)">
                   <i data-lucide="trash" class="w-4 h-4"></i> Remove
                 </button>
               </div>
@@ -165,7 +167,7 @@
 
           </div>
 
-          <button type="button" class="btn-secondary w-full" onclick="addPoItemRow()">
+          <button type="button" class="btn-secondary w-full" onclick="addItemRow('poItemsContainer')">
             <i data-lucide="plus" class="w-4 h-4"></i> Add another medicine
           </button>
 
@@ -183,6 +185,7 @@
 
     </div>
   </div>
+  {% endif %}
 </div>
 
 <script>
@@ -194,41 +197,6 @@
     content.classList.toggle('hidden');
   }
 
-  function removePoItemRow(btn) {
-    btn.closest('.po-item-row').remove();
-  }
-
-  function addPoItemRow() {
-    const container = document.getElementById('poItemsContainer');
-    const row = document.createElement('div');
-
-    row.className = "po-item-row bg-slate-50 p-4 rounded-lg border border-slate-200 space-y-3";
-
-    row.innerHTML = `
-      <div>
-        <label class="label">Medicine</label>
-        <select name="item_medicine_id[]" class="input w-full" required>
-          {% for m in medicines %}
-          <option value="{{ m.medicine_id }}">{{ m.name }}</option>
-          {% endfor %}
-        </select>
-      </div>
-
-      <div>
-        <label class="label">Quantity</label>
-        <input type="number" name="item_quantity[]" class="input w-full" min="1" value="10" required>
-      </div>
-
-      <div class="flex justify-end">
-        <button type="button" class="btn-outline text-xs px-3 py-2 flex items-center gap-1"
-                onclick="removePoItemRow(this)">
-          <i data-lucide="trash" class="w-4 h-4"></i> Remove
-        </button>
-      </div>
-    `;
-
-    container.appendChild(row);
-  }
 </script>
 
 {% endblock %}

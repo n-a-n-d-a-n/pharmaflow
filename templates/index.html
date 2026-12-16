@@ -74,7 +74,7 @@
   </div>
   <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-10">
     {% set features = [
-      ('pill', 'Stock Management', 'Track stock, pricing, batches, categories, and alerts.'),
+      ('pill', 'Stock Management', 'Track stock, prices, categories and expiry alerts.'),
       ('clock', 'Expiry Alerts', 'Highlight medicines expiring within 30 days.'),
       ('file-text', 'Orders & Prescriptions', 'Create orders, auto-generate invoices instantly.'),
       ('truck', 'Supplier Management', 'Maintain supplier contacts and purchase history.'),
@@ -118,7 +118,7 @@
       Ready to explore the inventory?
     </h2>
     <p class="text-slate-600 mb-6">
-      Navigate through all medicines, batches, expiry details and stock insights.
+      Navigate through all medicines, expiry details and stock insights.
     </p>
     <a href="{{ url_for('medicines') }}" 
        class="inline-flex flex-col items-center group transition">

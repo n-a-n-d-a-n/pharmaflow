@@ -1,136 +1,171 @@
-# 💊 PharmaFlow - Pharmacy Inventory Management System
+# PharmaFlow
 
-A full-stack web application for managing pharmacy operations including medicines, customers, suppliers, sales orders, purchase orders, and staff access - built as a DBMS Project.
+**Pharmacy inventory and order management · DBMS course project**
 
----
+PharmaFlow tracks how sales and supplier deliveries change the stock of each medicine. A sale produces a PDF invoice. A purchase order changes inventory only when its status moves into or out of **Received**.
 
-## 🛠️ Tech Stack
+[Run locally](#run-locally) · [Try a transaction](#try-a-transaction) · [ER diagram](#database-design) · [Access by role](#access-by-role) · [Tests](#verification)
 
-| Layer | Technology |
-|---|---|
-| Backend | Python 3.x, Flask 3.1 |
-| ORM | Flask-SQLAlchemy |
-| Database | SQLite (via SQLAlchemy) |
-| Auth | Werkzeug (PBKDF2-SHA256 hashing) |
-| Frontend | Jinja2, HTML, CSS, JavaScript |
-| PDF Export | xhtml2pdf |
-| Fake Data | Faker (en_IN) |
+| Application | Database | Interface | Reports |
+| --- | --- | --- | --- |
+| Python 3.12, Flask, Werkzeug | SQLite, Flask-SQLAlchemy | Jinja, Tailwind CSS, JavaScript | Chart.js, xhtml2pdf |
 
----
+## Run locally
 
-## ✨ Features
+Use Python 3.12 and Git. Start from a fresh clone with no external `DATABASE_URL` set.
 
-- 🔐 **Role-Based Authentication** - 7 roles: Admin, Pharmacist, Doctor, Inventory Manager, Supplier, Receptionist, Auditor
-- 💊 **Medicine Management** - Add, edit, delete medicines with expiry tracking and low-stock alerts
-- 🧾 **Sales Orders** - Create orders linked to customers and doctors, with PDF invoice export
-- 🚚 **Purchase Orders** - Raise and track supplier purchase orders (Pending / Received / Cancelled)
-- 👥 **Customer & Supplier Management** - Full CRUD with search
-- 📊 **Dashboard** - Real-time stats: revenue, total orders, near-expiry medicines, low stock count
-- 📬 **Contact Form** - Message logging to database
-
----
-
-## 🗃️ Database Schema
-
-8 normalized tables:
-
-```
-users → medicines → customers → suppliers
-orders → order_items (links orders + medicines)
-purchase_orders → purchase_order_items (links POs + medicines)
-messages
-```
-
-Full schema available in [`database.sql`](database.sql)
-
----
-
-## 🚀 Getting Started
-
-### 1. Clone the repository
-```bash
+```sh
 git clone https://github.com/n-a-n-d-a-n/pharmaflow.git
 cd pharmaflow
+# To try the maintenance version before it is merged
+git switch maintenance/pharmaflow-polish
 ```
 
-### 2. Create and activate virtual environment
-```bash
-python -m venv venv
-venv\Scripts\activate        # Windows
-# source venv/bin/activate   # macOS/Linux
+**Windows PowerShell**
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe app.py
 ```
 
-### 3. Install dependencies
-```bash
-pip install -r requirements.txt
+**macOS or Linux**
+
+```sh
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python app.py
 ```
 
-### 4. Run the app
-```bash
-flask run
+Open [PharmaFlow](http://127.0.0.1:5000/login) and sign in for the local demo with `admin@pharma.com` and `admin123`. Stop the server with Ctrl+C. Styles, icons and charts load from public CDNs.
+
+The first launch creates `instance/pharma.db`. An empty database gets 80 medicines, 50 customers, 10 suppliers, 100 sales, 50 purchase orders and 12 user accounts. Restarting preserves existing records. Names and stock levels vary between installations.
+
+<details>
+<summary>Flask CLI, configuration and troubleshooting</summary>
+
+With the virtual environment active, you can also run these commands from the repository root.
+
+```sh
+python -m flask --app app init-demo
+python -m flask --app app run
 ```
 
-Visit: `http://127.0.0.1:5000`
+- **Missing tables** — Run `init-demo` before starting the Flask CLI. The command skips seeding if any application table has records.
+- **Database location** — Flask resolves the default `sqlite:///pharma.db` relative to its instance directory. Use a separate empty SQLite file for experiments. Back up existing databases before changing their schema. Table creation does not migrate old columns.
+- **Sessions** — Set `SECRET_KEY` in the environment to keep sessions valid across restarts. Otherwise each process generates a new key.
+- **SQL lab** — [database.sql](database.sql) drops and recreates tables and contains placeholder password hashes. Run it only in a disposable database. The Flask demo initializes its own data.
 
-> The database is created and seeded automatically on first run. No manual SQL setup needed.
+</details>
 
----
+## Try a transaction
 
-## 🔑 Default Login Credentials
+Sign in as the demo administrator. In **Medicines**, pick an in-date item with at least three units and note its stock. The example below starts at 10.
 
-| Role | Email | Password |
-|---|---|---|
-| Admin | admin@pharma.com | admin123 |
-| Pharmacist | pharma@pharma.com | pharma123 |
-| Doctor | doctor@pharma.com | doctor123 |
-| Inventory Manager | inventory@pharma.com | inventory123 |
-| Supplier | supplier@pharma.com | supplier123 |
-| Receptionist | reception@pharma.com | reception123 |
-| Auditor | auditor@pharma.com | auditor123 |
+| Action | Stock | What to observe |
+| --- | ---: | --- |
+| Place a customer order for 3 units | 7 | The invoice opens as a PDF. Reopen it from Orders. |
+| Create a supplier purchase order for 5 units | 7 | The order starts as Pending. |
+| Mark that purchase as Received | 12 | The delivery adds five units. |
+| Submit Received again | 12 | A repeat submission adds nothing. |
+| Change the same purchase to Cancelled | 7 | The receipt is reversed if all five units remain available. |
 
----
+**Try a rollback.** Submit a sale with two different medicines. Give the first a valid quantity and request more of the second than is available. Check both stock counts. Neither changes and no sale is saved. Repeated rows for one medicine are combined before the stock check.
 
-## 📁 Project Structure
+## Database design
 
+The [SQLAlchemy models](app.py) define nine tables. Seven participate in inventory transactions. The two line-item tables resolve the many-to-many relationships between orders and medicines.
+
+```mermaid
+erDiagram
+    customers ||--o{ orders : places
+    orders ||--o{ order_items : contains
+    medicines ||--o{ order_items : sold
+    suppliers ||--o{ purchase_orders : supplies
+    purchase_orders ||--o{ purchase_order_items : contains
+    medicines ||--o{ purchase_order_items : restocked
+    customers {
+        int customer_id PK
+        string name
+    }
+    orders {
+        int order_id PK
+        int customer_id FK
+        string doctor_name
+        date date
+    }
+    order_items {
+        int order_item_id PK
+        int order_id FK
+        int medicine_id FK
+        int quantity
+    }
+    medicines {
+        int medicine_id PK
+        string name
+        string category
+        float price
+        date expiry_date
+        int stock
+    }
+    suppliers {
+        int supplier_id PK
+        string name
+    }
+    purchase_orders {
+        int po_id PK
+        int supplier_id FK
+        string status
+        date date
+    }
+    purchase_order_items {
+        int poi_id PK
+        int po_id FK
+        int medicine_id FK
+        int quantity
+    }
 ```
-DBMS_CP/
-├── app.py               # Main Flask application (models, routes, logic)
-├── database.sql         # Raw SQL schema + sample inserts
-├── requirements.txt     # Python dependencies
-├── static/
-│   ├── style.css
-│   ├── script.js
-│   └── images/
-└── templates/
-    ├── base.html
-    ├── index.html
-    ├── login.html
-    ├── dashboard.html
-    ├── medicines.html
-    ├── orders.html
-    ├── purchase_orders.html
-    ├── customers.html
-    ├── suppliers.html
-    ├── invoice.html
-    ├── about.html
-    ├── features.html
-    └── contact.html
+
+The diagram shows selected columns. Two independent tables complete the schema. `users` stores unique email addresses, password hashes and roles. `messages` records contact submissions, including the subject. Doctor names are text fields on sales orders.
+
+### Where to see DBMS concepts
+
+| Concept | Implementation |
+| --- | --- |
+| Atomicity | A single commit saves the order, its items and stock changes. A failed line rolls back the transaction. |
+| Integrity | SQLite checks foreign keys. The application validates item references and positive quantities. |
+| Concurrent writes | A conditional stock update checks availability at write time. A receipt update checks the previous status before applying stock changes. |
+| Aggregation | The dashboard groups order counts by month, ranks medicines by units sold, lists low balances and groups expiry dates by month. |
+| Search | Medicine, customer and supplier directories support browsing and search. Medicine filters include category, price, stock and expiry sorting. |
+
+## Access by role
+
+All seven named demo accounts use the email domain `@pharma.com`. Append it to the login name below. These credentials are for a local classroom demonstration only.
+
+| Role | Login name | Demo password | Dashboard | Sales and invoices | Purchases |
+| --- | --- | --- | --- | --- | --- |
+| Administrator | admin | admin123 | Yes | Create and view | Create and update |
+| Pharmacist | pharma | pharma123 | Yes | Create and view | Create and update |
+| Doctor | doctor | doctor123 | Yes | Create and view | — |
+| Inventory manager | inventory | inventory123 | Yes | — | Create and update |
+| Supplier | supplier | supplier123 | — | — | View sample supplier |
+| Receptionist | reception | reception123 | — | Create and view | — |
+| Auditor | auditor | auditor123 | Yes | View | View |
+
+## Verification
+
+Run the checks from the repository root with the virtual environment active. On Windows, replace `python` with `.\.venv\Scripts\python.exe` if the environment is inactive.
+
+```sh
+python -m pip check
+python -m unittest discover -s tests -v
 ```
 
----
+The [test suite](tests/test_pharmaflow.py) uses an in-memory SQLite database. It covers the demo login, page rendering, role permissions, PDF output, transaction rollback, duplicate receipts, invalid orders and agreement between the SQL example and model columns and foreign keys. [GitHub Actions](.github/workflows/checks.yml) also checks the shared JavaScript syntax on pushes and pull requests.
 
-### DBMS Concepts Demonstrated
+## Scope and limitations
 
-- Relational schema design & normalization
-- Primary keys, foreign keys, referential integrity
-- Indexing on frequently queried columns
-- Aggregation queries (`SUM`, `COUNT`, `GROUP BY`) for dashboard stats
-- Multi-table JOINs (orders → items → medicines)
-- CRUD operations via ORM
-- Role-based access control at the application layer
-
----
-
-## 📄 License
-
-This project is for educational purposes.
+- Use synthetic records only. The demo has public credentials and no per-supplier account mapping. The supplier view shows the first sample supplier.
+- Invoices calculate totals from current medicine prices. Historical price snapshots, taxes and batch-level inventory are outside this version.
+- The catalogue marks stock below 10 as low and flags upcoming expiry within 30 days. Expiry badges are informational. This application is a teaching exercise and does not perform clinical or dispensing checks.
